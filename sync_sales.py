@@ -37,7 +37,7 @@ def norm(h):
     return " ".join(str(h).replace("\n", " ").replace("`", "").split()).strip().lower()
 
 DATE_FMTS = ("%d-%b-%y", "%d-%b-%Y", "%d-%B-%y", "%d-%B-%Y",
-             "%Y-%m-%d", "%m/%d/%Y", "%m/%d/%y", "%d/%m/%Y",
+             "%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y",
              "%b %d, %Y", "%B %d, %Y", "%Y/%m/%d",
              "%d %b %Y", "%d %B %Y")
 
@@ -83,17 +83,20 @@ def build():
         idx = {h: i for i, h in enumerate(hdr) if h}
 
         c_brand = pick(idx, "brand")
-        # date chain: callback date -> generic date -> escalated date.
+        # date chain: callback date -> generic date -> escalated date -> date created.
         # Week Start is deliberately NOT a fallback: it would shift a sale into
         # the wrong month/week. A row with no real date is excluded instead.
         c_dates = [i for i in (pick(idx, "date of callback"), pick(idx, "date"),
-                               pick(idx, "date escalated"))
+                               pick(idx, "date escalated"), pick(idx, "date created"))
                    if i is not None]
         c_ws = pick(idx, "week start date")
         c_we = pick(idx, "week end date")
         c_amt = pick(idx, "order total", "total sales")
-        c_ord = pick(idx, "order number", "remarks/ order number", "order created?")
-        c_by = pick(idx, "placed by")
+        c_ord = pick(idx, "order number created", "order number",
+                     "remarks/ order number", "order created?")
+        c_by = pick(idx, "escalated by", "placed by", "created by")
+        SENTINEL = {"declined", "canceled", "cancelled", "invalid card",
+                    "invalid card number", "na", "n/a", "no", "none", "@declined"}
         n = 0
         for r in rdr:
             if not r or all(not str(x).strip() for x in r):
@@ -105,10 +108,18 @@ def build():
             if d.year != YEAR:
                 bad("outside_2026"); continue
             amt = to_money(g(c_amt))
-            ordno = str(g(c_ord) or "").strip()
+            raw_ord = str(g(c_ord) or "").strip()
+            ordno = raw_ord
+            loword = raw_ord.strip().lower().rstrip(".")
             created = str(g(idx.get("order created?", -1)) if "order created?" in idx else "").strip().lower()
-            # A "sale" = money on the row, or an explicit Order Created = Yes
-            is_sale = amt > 0 or created in ("yes", "y", "true")
+            raw_total = str(g(c_amt) or "").strip().lower()
+            # A false-sale marker: the order was declined/canceled/invalid, OR the
+            # total is a text marker (Canceled/N/A), OR the order column is a sentinel.
+            declined = (loword and loword != "-" and loword in SENTINEL) or \
+                       (raw_total in {"canceled", "cancelled", "na", "n/a", "declined"})
+            # A "sale" = money on the row (Order Created = yes also counts for SMS CB),
+            # but never when the row is marked declined/canceled/invalid.
+            is_sale = (amt > 0 or created in ("yes", "y", "true")) and not declined
             if not is_sale:
                 bad("non_sale_row"); continue
             if amt <= 0:
